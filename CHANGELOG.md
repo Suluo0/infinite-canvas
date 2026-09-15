@@ -2,6 +2,9 @@
 
 ## Unreleased
 
++ [新增] 画布项目、素材与生成记录改为保存到 dev server 的 `data/storage/`（同源 `/api/storage`），所有访问同一服务的 IP/机器/浏览器共享同一套数据；服务端不可达时自动回退浏览器本地存储。
++ [新增] 支持通过 `web/.env` 的 `VITE_AI_BASE_URL` / `VITE_AI_API_KEY` / `VITE_AI_API_FORMAT` 预置默认 AI 渠道，新浏览器首次打开即可用，无需手动填写。
+
 ## v0.18.0 - 2026-09-07
 
 + [调整] 图片 1K / 2K / 4K 按宽高比使用固定尺寸表。

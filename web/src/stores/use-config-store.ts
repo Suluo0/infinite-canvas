@@ -74,21 +74,24 @@ export const CONFIG_STORE_KEY = "infinite-canvas:ai_config_store";
 const CHANNEL_MODEL_SEPARATOR = "::";
 const OPENAI_BASE_URL = "https://api.openai.com";
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
+const ENV_AI_BASE_URL = (import.meta.env.VITE_AI_BASE_URL || "").trim();
+const ENV_AI_API_KEY = (import.meta.env.VITE_AI_API_KEY || "").trim();
+const ENV_AI_API_FORMAT: ApiCallFormat = (import.meta.env.VITE_AI_API_FORMAT || "").trim() === "gemini" ? "gemini" : "openai";
 export const LOCAL_PROXY_PACKAGE = "@basketikun/canvas-proxy";
 export const DEFAULT_LOCAL_PROXY_URL = "http://127.0.0.1:23210";
 
 export const defaultConfig: AiConfig = {
     channelMode: "local",
-    baseUrl: OPENAI_BASE_URL,
-    apiKey: "",
-    apiFormat: "openai",
+    baseUrl: ENV_AI_BASE_URL || OPENAI_BASE_URL,
+    apiKey: ENV_AI_API_KEY,
+    apiFormat: ENV_AI_API_FORMAT,
     channels: [
         {
             id: "default",
             name: i18n.t("config.channels.defaultName"),
-            baseUrl: OPENAI_BASE_URL,
-            apiKey: "",
-            apiFormat: "openai",
+            baseUrl: ENV_AI_BASE_URL || OPENAI_BASE_URL,
+            apiKey: ENV_AI_API_KEY,
+            apiFormat: ENV_AI_API_FORMAT,
             models: [
                 { name: "gpt-image-2", capability: "image" },
                 { name: "grok-imagine-video", capability: "video" },

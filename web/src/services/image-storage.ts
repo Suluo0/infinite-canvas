@@ -3,6 +3,8 @@ import localforage from "localforage";
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { withLocalProxy } from "@/stores/use-config-store";
+import { deleteServerBlob, getServerBlob, headServerBlob, listServerBlobs, putServerBlob, serverBlobUrl, serverStorageAvailable } from "@/lib/server-storage";
+import { readGenerationLogs } from "@/services/log-storage";
 
 export type UploadedImage = {
     url: string;
@@ -14,8 +16,6 @@ export type UploadedImage = {
 };
 
 const store = localforage.createInstance({ name: "infinite-canvas", storeName: "image_files" });
-const imageLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
-const videoLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
 const objectUrls = new Map<string, string>();
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 const IMAGE_REMOTE_LOAD_TIMEOUT_MS = 10 * 60_000;
@@ -47,6 +47,11 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
         const meta = await loadImageMeta(url, options);
         if (!meta) throw new Error(i18n.t("common.imageReadFailed"));
         throwIfAborted(options?.signal);
+        if (serverStorageAvailable() && (await putServerBlob(storageKey, blob))) {
+            throwIfAborted(options?.signal);
+            URL.revokeObjectURL(url);
+            return { url: serverBlobUrl(storageKey), storageKey, width: meta.width, height: meta.height, bytes: blob.size, mimeType: blob.type.startsWith("image/") ? blob.type : "" };
+        }
         await store.setItem(storageKey, blob);
         throwIfAborted(options?.signal);
         objectUrls.set(storageKey, url);
@@ -54,6 +59,7 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
     } catch (error) {
         URL.revokeObjectURL(url);
         await store.removeItem(storageKey).catch(() => undefined);
+        await deleteServerBlob(storageKey);
         throw error;
     }
 }
@@ -134,6 +140,22 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
+    if (serverStorageAvailable()) {
+        const exists = await headServerBlob(storageKey);
+        if (exists) return serverBlobUrl(storageKey);
+        if (exists === false) {
+            const local = await store.getItem<Blob>(storageKey);
+            if (!local) return fallback;
+            // 首启迁移：本地独有的图片补传到服务端
+            if (await putServerBlob(storageKey, local)) {
+                await store.removeItem(storageKey);
+                return serverBlobUrl(storageKey);
+            }
+            const url = URL.createObjectURL(local);
+            objectUrls.set(storageKey, url);
+            return url;
+        }
+    }
     const blob = await store.getItem<Blob>(storageKey);
     if (!blob) return fallback;
     const url = URL.createObjectURL(blob);
@@ -142,10 +164,24 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
 }
 
 export async function getImageBlob(storageKey: string) {
+    if (serverStorageAvailable()) {
+        const blob = await getServerBlob(storageKey);
+        if (blob) return blob;
+        if (!serverStorageAvailable()) return store.getItem<Blob>(storageKey);
+        const local = await store.getItem<Blob>(storageKey);
+        if (local && (await putServerBlob(storageKey, local))) await store.removeItem(storageKey);
+        return local;
+    }
     return store.getItem<Blob>(storageKey);
 }
 
 export async function setImageBlob(storageKey: string, blob: Blob) {
+    if (serverStorageAvailable() && (await putServerBlob(storageKey, blob))) {
+        await store.removeItem(storageKey);
+        const url = serverBlobUrl(storageKey);
+        objectUrls.set(storageKey, url);
+        return url;
+    }
     await store.setItem(storageKey, blob);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
@@ -162,8 +198,9 @@ export async function deleteStoredImages(keys: Iterable<string>) {
     await Promise.all(
         Array.from(new Set(keys)).map(async (key) => {
             const url = objectUrls.get(key);
-            if (url) URL.revokeObjectURL(url);
+            if (url && url.startsWith("blob:")) URL.revokeObjectURL(url);
             objectUrls.delete(key);
+            await deleteServerBlob(key);
             await store.removeItem(key);
         }),
     );
@@ -171,14 +208,16 @@ export async function deleteStoredImages(keys: Iterable<string>) {
 
 export async function cleanupUnusedImages(usedData: unknown) {
     const usedKeys = collectImageStorageKeys(usedData);
-    await Promise.all([
-        imageLogStore.iterate((value) => {
-            collectImageStorageKeys(value, usedKeys);
-        }),
-        videoLogStore.iterate((value) => {
-            collectImageStorageKeys(value, usedKeys);
-        }),
-    ]);
+    const [imageLogs, videoLogs] = await Promise.all([readGenerationLogs("image"), readGenerationLogs("video")]);
+    imageLogs.forEach((value) => collectImageStorageKeys(value, usedKeys));
+    videoLogs.forEach((value) => collectImageStorageKeys(value, usedKeys));
+    if (serverStorageAvailable()) {
+        const blobs = await listServerBlobs();
+        if (blobs) {
+            await Promise.all(blobs.filter((blob) => blob.key.startsWith("image:") && !usedKeys.has(blob.key)).map((blob) => deleteServerBlob(blob.key)));
+            return;
+        }
+    }
     const unused: string[] = [];
     await store.iterate((_value, key) => {
         if (!usedKeys.has(key)) unused.push(key);
